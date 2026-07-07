@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
+import asyncio
 import logging
+import re
 import time
 from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import FastAPI, Response
@@ -22,8 +25,10 @@ class Settings(BaseSettings):
     upstream_health_url: str = "http://192.168.1.2/health"
     upstream_timeout: float = 15.0
     latency_window: int = 100
+    icmp_timeout: float = 3.0
 
 settings = Settings()
+UPSTREAM_HOST = urlparse(settings.upstream_url).hostname
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -72,6 +77,35 @@ def latency_stats() -> dict:
         "failed": failures_count,
         "latency_ms": latency_summary,
     }
+
+
+# ---------------------------------------------------------------------------
+# ICMP fallback (network-layer reachability check via the system `ping`
+# binary, used when the HTTP forward to graize-app fails — distinguishes
+# "OpenSAND link down" from "link up but graize-app not deployed/listening")
+# ---------------------------------------------------------------------------
+
+_PING_RTT_RE = re.compile(r"time[=<]\s*([\d.]+)\s*ms")
+
+
+async def ping_host(host: str, timeout: float) -> tuple[bool, float | None]:
+    wait_seconds = max(1, int(round(timeout)))
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ping", "-c", "1", "-W", str(wait_seconds), host,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=wait_seconds + 1)
+    except (FileNotFoundError, OSError, asyncio.TimeoutError) as e:
+        logger.warning("ICMP ping to %s could not be run: %s", host, e)
+        return False, None
+
+    if proc.returncode != 0:
+        return False, None
+
+    match = _PING_RTT_RE.search(stdout.decode(errors="ignore"))
+    return True, (float(match.group(1)) if match else None)
 
 
 # ---------------------------------------------------------------------------
@@ -169,13 +203,19 @@ async def ingest(payload: SensorPayload):
     except httpx.HTTPError as e:
         latency_ms = (time.perf_counter() - t0) * 1000
         record_latency(latency_ms, success=False)
+        icmp_reachable, icmp_latency_ms = await ping_host(UPSTREAM_HOST, settings.icmp_timeout)
         logger.error(
-            "FORWARD FAIL | dev_eui=%s latency_ms=%.1f error=%s",
-            payload.dev_eui, latency_ms, e,
+            "FORWARD FAIL | dev_eui=%s latency_ms=%.1f error=%s icmp_reachable=%s icmp_latency_ms=%s",
+            payload.dev_eui, latency_ms, e, icmp_reachable, icmp_latency_ms,
         )
         return JSONResponse(
             status_code=504,
-            content={"detail": "upstream unreachable", "latency_ms": latency_ms},
+            content={
+                "detail": "upstream unreachable",
+                "latency_ms": latency_ms,
+                "icmp_reachable": icmp_reachable,
+                "icmp_latency_ms": icmp_latency_ms,
+            },
         )
 
     success = resp.status_code < 400

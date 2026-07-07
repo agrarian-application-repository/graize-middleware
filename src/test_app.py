@@ -75,7 +75,12 @@ def test_ingest_propagates_upstream_error(client_with_upstream):
     assert resp.json() == {"detail": "db error"}
 
 
-def test_ingest_timeout_returns_504(client_with_upstream):
+def test_ingest_timeout_returns_504_with_icmp_reachable(client_with_upstream, monkeypatch):
+    async def fake_ping(host, timeout):
+        return True, 12.3
+
+    monkeypatch.setattr(app_module, "ping_host", fake_ping)
+
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectTimeout("connection timed out")
 
@@ -86,6 +91,26 @@ def test_ingest_timeout_returns_504(client_with_upstream):
     body = resp.json()
     assert body["detail"] == "upstream unreachable"
     assert "latency_ms" in body
+    assert body["icmp_reachable"] is True
+    assert body["icmp_latency_ms"] == 12.3
+
+
+def test_ingest_timeout_returns_504_with_icmp_unreachable(client_with_upstream, monkeypatch):
+    async def fake_ping(host, timeout):
+        return False, None
+
+    monkeypatch.setattr(app_module, "ping_host", fake_ping)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectTimeout("connection timed out")
+
+    for client in client_with_upstream(handler):
+        resp = client.post("/ingest", json=SAMPLE_PAYLOAD)
+
+    assert resp.status_code == 504
+    body = resp.json()
+    assert body["icmp_reachable"] is False
+    assert body["icmp_latency_ms"] is None
 
 
 def test_metrics_reflect_recorded_samples(client_with_upstream):

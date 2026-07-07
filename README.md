@@ -38,6 +38,7 @@ round trip, and returns `graize-app`'s response augmented with
 | `UPSTREAM_HEALTH_URL` | `graize-app`'s health endpoint, used for link probing | `http://192.168.1.2/health` |
 | `UPSTREAM_TIMEOUT` | Forward timeout in seconds | `15` |
 | `LATENCY_WINDOW` | Rolling window size for `/metrics` | `100` |
+| `ICMP_TIMEOUT` | Timeout in seconds for the ICMP ping fallback (see below) | `3` |
 
 **Run locally:**
 
@@ -78,6 +79,27 @@ a bridge network, run with host networking instead (see the comment in
 `latitude`/`longitude`, `altitude`, `temperature`, hex-encoded
 `feature_1`/`feature_2`, `crc`, `crc_ok`) — this service does not transform
 the payload, only validates and forwards it.
+
+**ICMP fallback on forward failure:** if the HTTP POST to `graize-app` fails
+(timeout, connection refused, no route), `POST /ingest` pings the upstream
+host directly before returning `504`. This tells you whether the OpenSAND
+link itself is up (`icmp_reachable: true`, e.g. `graize-app` just isn't
+deployed/listening yet) or whether the network path is actually down
+(`icmp_reachable: false`):
+
+```json
+{
+  "detail": "upstream unreachable",
+  "latency_ms": 15003.2,
+  "icmp_reachable": true,
+  "icmp_latency_ms": 11.4
+}
+```
+
+This relies on the system `ping` binary (installed via `iputils-ping` in the
+Docker image) and the container's default `CAP_NET_RAW` capability — no
+extra `docker run` flags are needed unless capabilities have been explicitly
+dropped.
 
 **Run tests:**
 
