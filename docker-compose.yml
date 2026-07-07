@@ -1,0 +1,20 @@
+services:
+  graize-middleware:
+    build: .
+    image: graize-middleware:latest
+    env_file:
+      - .env
+    ports:
+      - "8080:80"
+    restart: unless-stopped
+    # NOTE: UPSTREAM_URL (in .env) must point across the OpenSAND core to
+    # graize-app at 192.168.1.2. The default bridge network above only works
+    # if the host already routes 192.168.1.0/24 through the OpenSAND
+    # terminal/gateway emulation and that route is reachable from inside the
+    # container's network namespace. If it isn't, switch to host networking
+    # instead so the container shares the Workstation Terminal's own routing
+    # table (Linux only):
+    #
+    #   network_mode: host
+    #
+    # (drop the `ports` mapping above if you enable network_mode: host)
