@@ -1,6 +1,15 @@
+<<<<<<< HEAD
 __pycache__/
 *.pyc
 .venv/
 venv/
 .env
 *.log
+=======
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+*.log
+>>>>>>> agrarian/main
